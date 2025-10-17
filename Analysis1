@@ -1,0 +1,107 @@
+# ============================================
+# Flavor Network: Centrality + PageRank 분석
+# ============================================
+
+import pandas as pd
+import ast
+import re
+import networkx as nx
+import matplotlib.pyplot as plt
+from itertools import combinations, chain
+from collections import Counter
+import numpy as np
+
+
+# 데이터 불러오기 및 전처리
+# ---------------------------------------------------------
+df = pd.read_csv("/content/Food Ingredients and Recipe Dataset with Image Name Mapping.csv")
+
+# 필요한 컬럼만 사용
+df = df[["Cleaned_Ingredients"]].dropna()
+
+# 문자열을 리스트로 변환
+df["Cleaned_Ingredients"] = df["Cleaned_Ingredients"].apply(
+    lambda x: ast.literal_eval(x) if isinstance(x, str) else []
+)
+
+# 불필요한 단위, 숫자, 특수문자 제거
+def clean_ingredient(text):
+    text = text.lower()
+    text = re.sub(r"\b\d+\/?\d*\b", "", text)
+    text = re.sub(r"\b(tsp|tbsp|cup|cups|oz|pound|lb|g|ml|kg|slice|clove|can|teaspoon|tablespoon)s?\b", "", text)
+    text = re.sub(r"[^a-zA-Z\s]", "", text)
+    text = text.strip()
+    return text
+
+df["Cleaned_Ingredients"] = df["Cleaned_Ingredients"].apply(
+    lambda lst: [clean_ingredient(item) for item in lst if clean_ingredient(item) != ""]
+)
+
+# 빈도 기반 주재료 / 부재료 분류
+# ---------------------------------------------------------
+all_ingredients = list(chain.from_iterable(df["Cleaned_Ingredients"]))
+freq = Counter(all_ingredients)
+freq_df = pd.DataFrame(freq.items(), columns=["ingredient", "count"]).sort_values("count", ascending=False)
+
+# 분위수 기반 자동 기준 설정 (상위 20% → 부재료, 중간 → 주재료)
+q80 = np.percentile(list(freq.values()), 80)
+q20 = np.percentile(list(freq.values()), 20)
+
+common_ingredients = [i for i, c in freq.items() if c > q80]
+rare_ingredients = [i for i, c in freq.items() if q20 < c < q80]
+
+print(f" 상위 20% 부재료 수: {len(common_ingredients)}, 중간 주재료 후보 수: {len(rare_ingredients)}")
+
+# 그래프 생성
+# ---------------------------------------------------------
+G = nx.Graph()
+
+for ingredients in df["Cleaned_Ingredients"]:
+    pairs = list(combinations(sorted(set(ingredients)), 2))  # 재료쌍 생성 (중복 제거)
+    G.add_edges_from(pairs)
+
+print(f" 총 노드 수: {G.number_of_nodes()}, 엣지 수: {G.number_of_edges()}")
+
+
+#  중심성(Centrality) + PageRank 계산
+# ---------------------------------------------------------
+deg_centrality = nx.degree_centrality(G)
+bet_centrality = nx.betweenness_centrality(G)
+eig_centrality = nx.eigenvector_centrality(G, max_iter=1000)
+pagerank = nx.pagerank(G, alpha=0.85)
+
+centrality_df = pd.DataFrame({
+    "ingredient": list(G.nodes),
+    "degree": [deg_centrality[n] for n in G.nodes],
+    "betweenness": [bet_centrality[n] for n in G.nodes],
+    "eigenvector": [eig_centrality[n] for n in G.nodes],
+    "pagerank": [pagerank[n] for n in G.nodes],
+    "frequency": [freq.get(n, 0) for n in G.nodes]
+})
+
+# 상위 결과 요약
+# ---------------------------------------------------------
+print(" Degree 중심성 상위 10개:")
+print(centrality_df.sort_values("degree", ascending=False).head(10))
+
+print("\n PageRank 상위 10개:")
+print(centrality_df.sort_values("pagerank", ascending=False).head(10))
+
+# 시각화
+# ---------------------------------------------------------
+top_nodes = centrality_df.sort_values("pagerank", ascending=False).head(50)["ingredient"]
+subG = G.subgraph(top_nodes)
+
+plt.figure(figsize=(12, 10))
+pos = nx.spring_layout(subG, k=0.2, seed=42)
+
+node_size = [centrality_df.set_index("ingredient").loc[n, "pagerank"] * 8000 for n in subG.nodes()]
+node_color = [centrality_df.set_index("ingredient").loc[n, "degree"] for n in subG.nodes()]
+
+nx.draw_networkx_nodes(subG, pos, node_size=node_size, node_color=node_color, cmap="plasma", alpha=0.8)
+nx.draw_networkx_edges(subG, pos, alpha=0.2)
+nx.draw_networkx_labels(subG, pos, font_size=8, font_color="black")
+
+plt.title(" Flavor Network – PageRank & Centrality (Top 50 Nodes)", fontsize=14)
+plt.axis("off")
+plt.show()
